@@ -35,7 +35,7 @@ The `docs/` folder contains a static download page for GitHub Pages or your own 
 
 Recommended GitHub Pages setup:
 
-1. Create a GitHub repository named `heic-converter`.
+1. Create a GitHub repository named `HEIC-converter`.
 2. Push this repository.
 3. Upload `release\HEIC-Converter-Windows.zip` to a GitHub Release.
 4. Enable GitHub Pages from the `docs/` folder on the default branch.
@@ -43,7 +43,7 @@ Recommended GitHub Pages setup:
 The page currently links to:
 
 ```text
-https://github.com/jrw2july/heic-converter/releases/latest/download/HEIC-Converter-Windows.zip
+https://github.com/jrw2july/HEIC-converter/releases/latest/download/HEIC-Converter-Windows.zip
 ```
 
 If you use a different repo name, update the two links in `docs/index.html`.
