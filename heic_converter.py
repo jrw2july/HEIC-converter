@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
@@ -17,6 +18,7 @@ SUPPORTED_OUTPUT_FORMATS = {"jpg", "pdf", "gif"}
 INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 ProgressCallback = Callable[[int, int, str], None]
+ItemCallback = Callable[[Path, Path | None, str | None], None]
 
 
 class ConversionError(RuntimeError):
@@ -106,6 +108,10 @@ def convert_files(
     quality: int = 95,
     heif_convert_path: str | Path | None = None,
     progress: ProgressCallback | None = None,
+    continue_on_error: bool = False,
+    item_done: ItemCallback | None = None,
+    log_path: str | Path | None = None,
+    logging_enabled: bool = True,
 ) -> list[Path]:
     inputs = [Path(file).expanduser().resolve() for file in input_files]
     if not inputs:
@@ -136,41 +142,82 @@ def convert_files(
     bounded_quality = max(1, min(100, int(quality)))
     total = len(inputs)
     outputs: list[Path] = []
+    log_entries: list[tuple[Path, Path | None, str | None]] = []
+    run_started_at = datetime.now()
 
-    with tempfile.TemporaryDirectory(prefix="heic-converter-") as temp_dir:
-        temp_path = Path(temp_dir)
+    def record(input_path: Path, output_path: Path | None, error: str | None = None) -> None:
+        log_entries.append((input_path, output_path, error))
+        if item_done:
+            item_done(input_path, output_path, error)
 
-        if merge_pdf:
-            decoded_images = []
-            for index, input_path in enumerate(inputs, start=1):
-                progress_message = f"Decoding {input_path.name}"
-                _notify(progress, index - 1, total, progress_message)
-                decoded_images.append(
-                    _decode_heic_to_png(input_path, temp_path, converter, bounded_quality, index)
+    try:
+        with tempfile.TemporaryDirectory(prefix="heic-converter-") as temp_dir:
+            temp_path = Path(temp_dir)
+
+            if merge_pdf:
+                decoded_images = []
+                decoded_inputs = []
+                for index, input_path in enumerate(inputs, start=1):
+                    progress_message = f"Decoding {input_path.name}"
+                    _notify(progress, index - 1, total, progress_message)
+                    try:
+                        decoded_images.append(
+                            _decode_heic_to_png(input_path, temp_path, converter, bounded_quality, index)
+                        )
+                        decoded_inputs.append(input_path)
+                    except Exception as error:
+                        if not continue_on_error:
+                            raise
+                        record(input_path, None, str(error))
+                        _notify(progress, index, total, f"Failed {input_path.name}")
+                        continue
+                    _notify(progress, index, total, f"Decoded {input_path.name}")
+
+                if not decoded_images:
+                    if continue_on_error:
+                        return outputs
+                    raise ConversionError("No images were available for the PDF.")
+
+                output_path = unique_path(
+                    output_dir_path / f"{_merged_output_name(base_name)}.pdf"
                 )
-                _notify(progress, index, total, f"Decoded {input_path.name}")
+                _save_images_as_pdf(decoded_images, output_path)
+                outputs.append(output_path)
+                for input_path in decoded_inputs:
+                    record(input_path, output_path)
+                return outputs
 
-            output_path = unique_path(
-                output_dir_path / f"{_merged_output_name(base_name)}.pdf"
-            )
-            _save_images_as_pdf(decoded_images, output_path)
-            outputs.append(output_path)
-            return outputs
+            for index, input_path in enumerate(inputs, start=1):
+                try:
+                    _notify(progress, index - 1, total, f"Decoding {input_path.name}")
+                    decoded_image = _decode_heic_to_png(
+                        input_path, temp_path, converter, bounded_quality, index
+                    )
+                    output_path = unique_path(
+                        output_dir_path
+                        / f"{_individual_output_name(input_path, base_name, index, total)}.{normalized_format}"
+                    )
+                    _save_image(decoded_image, output_path, normalized_format, bounded_quality)
+                except Exception as error:
+                    if not continue_on_error:
+                        raise
+                    record(input_path, None, str(error))
+                    _notify(progress, index, total, f"Failed {input_path.name}")
+                    continue
 
-        for index, input_path in enumerate(inputs, start=1):
-            _notify(progress, index - 1, total, f"Decoding {input_path.name}")
-            decoded_image = _decode_heic_to_png(
-                input_path, temp_path, converter, bounded_quality, index
-            )
-            output_path = unique_path(
-                output_dir_path
-                / f"{_individual_output_name(input_path, base_name, index, total)}.{normalized_format}"
-            )
-            _save_image(decoded_image, output_path, normalized_format, bounded_quality)
-            outputs.append(output_path)
-            _notify(progress, index, total, f"Created {output_path.name}")
+                outputs.append(output_path)
+                record(input_path, output_path)
+                _notify(progress, index, total, f"Created {output_path.name}")
 
-    return outputs
+        return outputs
+    finally:
+        if logging_enabled and continue_on_error:
+            _write_run_log(
+                log_entries,
+                Path(log_path) if log_path else _default_log_path(output_dir_path),
+                run_started_at,
+                datetime.now(),
+            )
 
 
 def _decode_heic_to_png(
@@ -285,6 +332,44 @@ def _individual_output_name(
 
 def _merged_output_name(base_name: str) -> str:
     return sanitize_filename(base_name, "merged_heic")
+
+
+def _default_log_path(output_dir: Path) -> Path:
+    now = datetime.now()
+    stamp = now.strftime("%Y%m%d%H%M%S") + f"{now.microsecond // 1000:03d}"
+    return unique_path(output_dir / f"conv_run_{stamp}.log")
+
+
+def _write_run_log(
+    entries: list[tuple[Path, Path | None, str | None]],
+    log_path: Path,
+    started_at: datetime,
+    ended_at: datetime,
+) -> None:
+    success_count = sum(1 for _, output_path, error in entries if output_path and not error)
+    failure_count = sum(1 for _, output_path, error in entries if error or not output_path)
+    elapsed = ended_at - started_at
+    lines = [
+        f"Start time: {started_at.isoformat(timespec='seconds')}",
+        f"End time: {ended_at.isoformat(timespec='seconds')}",
+        "",
+    ]
+    for input_path, output_path, error in entries:
+        if error or not output_path:
+            lines.append(f"{input_path} | ERROR: {error or 'No output created'}")
+        else:
+            lines.append(f"{input_path} | {output_path}")
+    lines.extend(
+        [
+            "",
+            f"Successful files: {success_count}",
+            f"Failed files: {failure_count}",
+            f"Total files: {success_count + failure_count}",
+            f"Total elapsed time: {elapsed}",
+        ]
+    )
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _notify(
