@@ -11,6 +11,16 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
+using System.Reflection;
+
+[assembly: AssemblyTitle("HEIC Converter")]
+[assembly: AssemblyDescription("Convert HEIC and HEIF images to JPG, PDF, or GIF.")]
+[assembly: AssemblyCompany("559 Solutions")]
+[assembly: AssemblyProduct("HEIC Converter")]
+[assembly: AssemblyCopyright("Copyright 2026 559 Solutions")]
+[assembly: AssemblyVersion("2026.7.10.0")]
+[assembly: AssemblyFileVersion("2026.7.10.0")]
+[assembly: AssemblyInformationalVersion("2026.07.10")]
 
 namespace HeicConverter
 {

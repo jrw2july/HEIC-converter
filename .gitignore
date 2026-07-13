@@ -7,3 +7,4 @@ output/
 packaged-output/
 release/
 *.spec
+windows/store/StoreSettings.psd1
